@@ -1,4 +1,5 @@
 /** Validation for new benches: admins get the full payload, signed-in users a safe subset. */
+import { BENCHMARK_GEOFENCE_METERS, distanceMeters, formatDistanceMeters } from "./geo";
 
 export const MAX_NAME_LENGTH = 80;
 export const MAX_NEIGHBORHOOD_LENGTH = 80;
@@ -97,4 +98,38 @@ export function parseBenchSubmission(body: unknown, opts: { isAdmin: boolean }):
       tags: Array.isArray(b.tags) ? b.tags.map((t) => String(t)) : ["user-submitted"]
     }
   };
+}
+
+export type AddLocationCheck =
+  | { ok: true; distanceMeters: number }
+  | { ok: false; code: "location_required" | "too_far"; message: string; distanceMeters?: number };
+
+/**
+ * Non-admins can only add a bench they're standing at: their phone's location has to be
+ * within the same 40m fence used for benchmarking a bench.
+ */
+export function checkAddLocation(
+  pin: { latitude: number; longitude: number },
+  userLatitude: unknown,
+  userLongitude: unknown
+): AddLocationCheck {
+  const lat = userLatitude == null || userLatitude === "" ? NaN : Number(userLatitude);
+  const lng = userLongitude == null || userLongitude === "" ? NaN : Number(userLongitude);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+    return {
+      ok: false,
+      code: "location_required",
+      message: `turn on location so we can check you're at the bench. you need to be within ${BENCHMARK_GEOFENCE_METERS}m of it to add it`
+    };
+  }
+  const distance = distanceMeters({ latitude: lat, longitude: lng }, pin);
+  if (distance > BENCHMARK_GEOFENCE_METERS) {
+    return {
+      ok: false,
+      code: "too_far",
+      distanceMeters: distance,
+      message: `you're about ${formatDistanceMeters(distance)} from the pin. you need to be within ${BENCHMARK_GEOFENCE_METERS}m of the bench to add it`
+    };
+  }
+  return { ok: true, distanceMeters: distance };
 }

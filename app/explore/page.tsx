@@ -12,7 +12,7 @@ import {
   useRef,
   useState
 } from "react";
-import { createBench, getBench, getProfile, listBenchPins, listBenchReviews, searchBenches, searchPlaces, updateBenchLocation } from "@/src/lib/api";
+import { APIError, createBench, getBench, getProfile, listBenchPins, listBenchReviews, searchBenches, searchPlaces, updateBenchLocation } from "@/src/lib/api";
 import { PLACE_MAX_ZOOM, PLACE_POINT_ZOOM, type PlaceResult } from "@/src/lib/places";
 import { clearPendingBench, stashPendingBench, takePendingBench } from "@/src/lib/pending-bench";
 import type { Bench, BenchPin, BenchReview } from "@/src/lib/types";
@@ -35,6 +35,10 @@ import { useAuth } from "@/src/contexts/auth-context";
 import { isOnboardingComplete } from "@/src/lib/onboarding";
 import { BENCH_FACET_TAG_LABELS, BENCH_TYPE_LABELS } from "@/src/lib/bench-type";
 import { useRouter } from "next/navigation";
+import { BenchPhotoField, readyBenchPhoto, useBenchPhoto } from "@/src/components/bench-photo-field";
+import { checkAddLocation } from "@/src/lib/bench-submission";
+import { describeLocationError, readCurrentPosition } from "@/src/lib/current-position";
+import { BENCHMARK_GEOFENCE_METERS } from "@/src/lib/geo";
 
 const ADD_FORM_PEEK_VH = 58;
 const ADD_FORM_EXPANDED_VH = 88;
@@ -152,6 +156,13 @@ const PinOutlineIcon = () => (
   </svg>
 );
 
+type AddBenchError = {
+  message: string;
+  /** The fix to offer: move the pin to the user, retake the photo, or just try again. */
+  action?: "move-pin" | "change-photo" | "retry";
+  userPos?: { lat: number; lng: number };
+};
+
 const PlusIcon = () => (
   <svg width={20} height={20} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.5} strokeLinecap="round">
     <line x1={12} y1={5} x2={12} y2={19} />
@@ -214,6 +225,11 @@ export default function ExplorePage() {
   /** Signed-out visitor confirmed a pin: ask them to sign in before the form. */
   const [showSignInPrompt, setShowSignInPrompt] = useState(false);
   const [addStatus, setAddStatus] = useState<string | null>(null);
+  /** Why the last add attempt failed, with the one thing that fixes it. */
+  const [addError, setAddError] = useState<AddBenchError | null>(null);
+  const [addSubmitting, setAddSubmitting] = useState(false);
+  const benchPhoto = useBenchPhoto();
+  const clearBenchPhoto = benchPhoto.clear;
   const [addName, setAddName] = useState("");
   const [addNeighborhood, setAddNeighborhood] = useState("volunteer park");
   const [addType, setAddType] = useState("wooden");
@@ -765,8 +781,10 @@ export default function ExplorePage() {
     setTempPlacement(null);
     setShowAddForm(false);
     setShowSignInPrompt(false);
+    setAddError(null);
+    clearBenchPhoto();
     clearPendingBench();
-  }, []);
+  }, [clearBenchPhoto]);
 
   // Back from sign-in / sign-up with a pin placed while signed out: reopen the add form on it.
   // The saved camera already brings the map back to where the pin was dropped.
@@ -826,34 +844,114 @@ export default function ExplorePage() {
     }
   }, [tempPlacement, selectedBenchID, refresh]);
 
-  const handleAddSubmit = useCallback(
-    async (e: FormEvent<HTMLFormElement>) => {
-      e.preventDefault();
-      if (!tempPlacement || !user) return;
-      try {
-        const created = await createBench({
-          name: addName,
-          neighborhood: addNeighborhood,
-          type: addType,
-          description: addDescription,
-          latitude: tempPlacement.lat,
-          longitude: tempPlacement.lng,
-          averageRating: 0,
-          viewScore: 0,
-          remotenessScore: 0,
-          popularityScore: 0,
-          tags: ["user-submitted"]
-        });
-        trackEvent({ name: "bench_created", benchId: created.id });
-        if (currentBoundsRef.current) refresh(currentBoundsRef.current).catch(() => {});
-        handleCancelAdd();
-        showToast("bench added");
-      } catch (err) {
-        setAddStatus(err instanceof Error ? err.message : "unable to add bench");
+  const submitAdd = useCallback(async () => {
+    if (!tempPlacement || !user || addSubmitting) return;
+    setAddError(null);
+    setAddStatus(null);
+    setAddSubmitting(true);
+    try {
+      // Non-admins add only benches they're standing at, with a photo of the bench.
+      let userPos: { lat: number; lng: number } | null = null;
+      if (!isAdmin) {
+        try {
+          const position = await readCurrentPosition();
+          userPos = { lat: position.coords.latitude, lng: position.coords.longitude };
+        } catch (err) {
+          setAddError({ message: describeLocationError(err), action: "retry" });
+          return;
+        }
+        const location = checkAddLocation(
+          { latitude: tempPlacement.lat, longitude: tempPlacement.lng },
+          userPos.lat,
+          userPos.lng
+        );
+        if (!location.ok) {
+          setAddError({ message: location.message, action: "move-pin", userPos });
+          return;
+        }
       }
+
+      const photo = await readyBenchPhoto(benchPhoto.settle);
+      const photoRequired = !isAdmin || benchPhoto.state.status !== "empty";
+      if (!photo.ok && photoRequired) {
+        setAddError({ message: photo.message, action: "change-photo" });
+        return;
+      }
+
+      const created = await createBench({
+        name: addName,
+        neighborhood: addNeighborhood,
+        type: addType,
+        description: addDescription,
+        latitude: tempPlacement.lat,
+        longitude: tempPlacement.lng,
+        averageRating: 0,
+        viewScore: 0,
+        remotenessScore: 0,
+        popularityScore: 0,
+        tags: ["user-submitted"],
+        photo: photo.ok ? photo.photo : undefined,
+        photoCheckToken: photo.ok ? photo.token : null,
+        userLatitude: userPos?.lat,
+        userLongitude: userPos?.lng
+      });
+      trackEvent({ name: "bench_created", benchId: created.id });
+      if (currentBoundsRef.current) refresh(currentBoundsRef.current).catch(() => {});
+      handleCancelAdd();
+      showToast("bench added");
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "unable to add bench";
+      const code = err instanceof APIError ? err.code : undefined;
+      if (code === "too_far") setAddError({ message, action: "move-pin" });
+      else if (code === "photo_not_bench" || code === "photo_required") {
+        setAddError({ message, action: "change-photo" });
+      } else if (code === "location_required" || code === "photo_check_unavailable") {
+        setAddError({ message, action: "retry" });
+      } else setAddError({ message });
+    } finally {
+      setAddSubmitting(false);
+    }
+  }, [
+    tempPlacement,
+    user,
+    isAdmin,
+    addSubmitting,
+    addName,
+    addNeighborhood,
+    addType,
+    addDescription,
+    benchPhoto.settle,
+    benchPhoto.state.status,
+    refresh,
+    handleCancelAdd,
+    showToast
+  ]);
+
+  const handleAddSubmit = useCallback(
+    (e: FormEvent<HTMLFormElement>) => {
+      e.preventDefault();
+      void submitAdd();
     },
-    [tempPlacement, user, addName, addNeighborhood, addType, addDescription, refresh, handleCancelAdd, showToast]
+    [submitAdd]
   );
+
+  /** "Move the pin to where I am": you're at a bench, just not where the pin landed. */
+  const movePinToMe = useCallback(async (known?: { lat: number; lng: number }) => {
+    setAddError(null);
+    let pos = known ?? null;
+    if (!pos) {
+      try {
+        const position = await readCurrentPosition();
+        pos = { lat: position.coords.latitude, lng: position.coords.longitude };
+      } catch (err) {
+        setAddError({ message: describeLocationError(err), action: "retry" });
+        return;
+      }
+    }
+    setTempPlacement(pos);
+    flyToRef.current(pos.lat, pos.lng);
+    setAddStatus("pin moved to where you are. check it's on the bench, then confirm");
+  }, []);
 
   return (
     <div
@@ -1634,6 +1732,20 @@ export default function ExplorePage() {
               }}
             >
               <form onSubmit={handleAddSubmit} style={{ display: "grid", gap: 12 }}>
+                {!isAdmin && (
+                  <p className="muted" style={{ margin: 0, fontSize: 12, lineHeight: 1.45 }}>
+                    you need to be at the bench (within {BENCHMARK_GEOFENCE_METERS}m of the pin) and take a photo of it.
+                  </p>
+                )}
+                <BenchPhotoField
+                  state={benchPhoto.state}
+                  onPick={(file) => {
+                    setAddError(null);
+                    void benchPhoto.pick(file);
+                  }}
+                  onClear={benchPhoto.clear}
+                  camera={!isAdmin}
+                />
                 <label>
                   name
                   <input
@@ -1677,8 +1789,57 @@ export default function ExplorePage() {
                     style={{ width: "100%", marginTop: 4 }}
                   />
                 </label>
-                <button type="submit" className="button-primary" style={{ width: "100%", marginTop: 4 }}>
-                  confirm bench
+                {addError && (
+                  <div
+                    role="alert"
+                    style={{
+                      padding: "10px 12px",
+                      borderRadius: "var(--radius)",
+                      border: "1px solid var(--danger)",
+                      background: "var(--surface)",
+                      fontSize: 13,
+                      lineHeight: 1.45
+                    }}
+                  >
+                    <p style={{ margin: 0, color: "var(--danger)", fontWeight: 600 }}>{addError.message}</p>
+                    {addError.action && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (addError.action === "move-pin") void movePinToMe(addError.userPos);
+                          else if (addError.action === "change-photo") {
+                            setAddError(null);
+                            benchPhoto.clear();
+                          } else void submitAdd();
+                        }}
+                        style={{
+                          marginTop: 8,
+                          padding: "6px 12px",
+                          borderRadius: 999,
+                          border: "1px solid var(--border)",
+                          background: "var(--elevated)",
+                          color: "var(--text-primary)",
+                          fontFamily: "inherit",
+                          fontSize: 13,
+                          cursor: "pointer"
+                        }}
+                      >
+                        {addError.action === "move-pin"
+                          ? "move the pin to where i am"
+                          : addError.action === "change-photo"
+                            ? "take another photo"
+                            : "try again"}
+                      </button>
+                    )}
+                  </div>
+                )}
+                <button
+                  type="submit"
+                  className="button-primary"
+                  disabled={addSubmitting}
+                  style={{ width: "100%", marginTop: 4, opacity: addSubmitting ? 0.7 : 1 }}
+                >
+                  {addSubmitting ? "checking…" : "confirm bench"}
                 </button>
               </form>
               {addStatus && <p style={{ margin: "12px 0 0", color: "var(--accent)", fontSize: 13 }}>{addStatus}</p>}

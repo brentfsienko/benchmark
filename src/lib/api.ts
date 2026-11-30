@@ -21,10 +21,12 @@ type APIResponse<T> = {
   data: T;
 };
 
-class APIError extends Error {
+export class APIError extends Error {
   constructor(
     readonly status: number,
-    message: string
+    message: string,
+    /** Machine-readable error code from the API, e.g. "too_far" or "photo_not_bench". */
+    readonly code?: string
   ) {
     super(message);
   }
@@ -47,13 +49,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   });
   if (!response.ok) {
     let message = "Request failed.";
+    let code: string | undefined;
     try {
-      const payload = (await response.json()) as { error?: { message?: string } };
+      const payload = (await response.json()) as { error?: { message?: string; code?: string } };
       message = payload.error?.message ?? message;
+      code = payload.error?.code;
     } catch {
       // Intentionally ignore parse errors and keep generic message.
     }
-    throw new APIError(response.status, message);
+    throw new APIError(response.status, message, code);
   }
   const payload = (await response.json()) as APIResponse<T>;
   return payload.data;
@@ -189,10 +193,34 @@ export function listBenchReviews(
   return request<BenchReview[]>(`/benches/${benchID}/reviews${suffix}`, { cache: "no-store" });
 }
 
-export function createBench(payload: Partial<Bench>): Promise<Bench> {
+export type NewBenchPayload = Partial<Bench> & {
+  /** JPEG/PNG data URL of the bench. Required unless you're an admin. */
+  photo?: string;
+  /** Token from checkBenchPhoto for this same photo, so it isn't checked twice. */
+  photoCheckToken?: string | null;
+  /** Where the person adding it is standing. Required unless you're an admin. */
+  userLatitude?: number;
+  userLongitude?: number;
+};
+
+export function createBench(payload: NewBenchPayload): Promise<Bench> {
   return request<Bench>("/benches", {
     method: "POST",
     body: JSON.stringify(payload)
+  });
+}
+
+export type BenchPhotoCheckResult = {
+  isBench: boolean;
+  reason: string;
+  token: string | null;
+};
+
+/** Ask the server whether a photo shows a bench. Adds nothing to the map. */
+export function checkBenchPhoto(photo: string): Promise<BenchPhotoCheckResult> {
+  return request<BenchPhotoCheckResult>("/benches/photo-check", {
+    method: "POST",
+    body: JSON.stringify({ photo })
   });
 }
 
