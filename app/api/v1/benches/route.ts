@@ -2,7 +2,8 @@ import { NextRequest } from "next/server";
 import { jsonData, jsonError } from "@/src/lib/api-response";
 import { createSupabaseServer, hasSupabase } from "@/src/lib/supabase";
 import { getRequestActor } from "@/src/lib/request-auth";
-import { parseBenchSubmission, USER_DAILY_BENCH_LIMIT } from "@/src/lib/bench-submission";
+import { checkAddLocation, parseBenchSubmission, USER_DAILY_BENCH_LIMIT } from "@/src/lib/bench-submission";
+import { parsePhotoDataUrl } from "@/src/lib/bench-photo";
 import type { Bench } from "@/src/lib/types";
 
 const DEFAULT_USER_ID = "user-1";
@@ -20,9 +21,28 @@ export async function POST(request: NextRequest) {
     return jsonError("Finish setting up your profile to add benches", "forbidden", 403);
   }
   try {
-    const parsed = parseBenchSubmission(await request.json(), { isAdmin: actor.isAdmin });
+    const body = await request.json();
+    const parsed = parseBenchSubmission(body, { isAdmin: actor.isAdmin });
     if (!parsed.ok) return jsonError(parsed.error, "validation_error", 422);
     const submission = parsed.value;
+
+    // Non-admins must be standing at the bench and send a photo of it. Admins can add remotely.
+    const hasPhoto = body?.photo != null && body.photo !== "";
+    const photo = hasPhoto ? parsePhotoDataUrl(body.photo) : null;
+    if (hasPhoto && !photo) {
+      return jsonError("the photo must be a jpeg, png, webp or gif under 750KB", "validation_error", 422);
+    }
+    if (!actor.isAdmin) {
+      const location = checkAddLocation(
+        { latitude: submission.latitude, longitude: submission.longitude },
+        body?.userLatitude,
+        body?.userLongitude
+      );
+      if (!location.ok) {
+        return jsonError(location.message, location.code, location.code === "too_far" ? 403 : 422);
+      }
+      if (!photo) return jsonError("add a photo of the bench", "photo_required", 422);
+    }
 
     const supabase = createSupabaseServer();
 
@@ -71,6 +91,17 @@ export async function POST(request: NextRequest) {
     const row = Array.isArray(rows) ? rows[0] : rows;
     if (!row) return jsonError("Unable to create bench", "internal_error", 500);
 
+    const photoUrls = photo ? [photo.dataUrl] : [];
+    if (photo) {
+      const { error: photoError } = await supabase.from("benches").update({ photo_urls: photoUrls }).eq("id", id);
+      if (photoError) {
+        // A user bench must come with its photo; don't leave it half-added.
+        console.error("bench photo save error:", photoError);
+        if (!actor.isAdmin) await supabase.rpc("delete_bench", { p_id: id });
+        return jsonError("Unable to save the bench photo", "internal_error", 500);
+      }
+    }
+
     const bench: Bench = {
       id: String(row.id),
       name: String(row.name),
@@ -84,7 +115,8 @@ export async function POST(request: NextRequest) {
       distanceMeters: 0,
       latitude: Number(row.latitude),
       longitude: Number(row.longitude),
-      tags: submission.tags
+      tags: submission.tags,
+      photoUrls
     };
     return jsonData(bench, 201);
   } catch (err) {

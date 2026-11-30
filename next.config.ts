@@ -25,7 +25,8 @@ const nextConfig: NextConfig = {
               "img-src 'self' data: blob: https:",
               "font-src 'self' data:",
               // api.maptiler.com: explore place search geocodes from the browser.
-              "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://api.maptiler.com",
+              // storage.googleapis.com/tfjs-models: the on-device bench detector's model files.
+              "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://api.maptiler.com https://storage.googleapis.com/tfjs-models/",
               "frame-ancestors 'none'",
               "base-uri 'self'",
               "form-action 'self'",
