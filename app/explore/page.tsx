@@ -850,30 +850,27 @@ export default function ExplorePage() {
     setAddStatus(null);
     setAddSubmitting(true);
     try {
-      // Non-admins add only benches they're standing at, with a photo of the bench.
-      let userPos: { lat: number; lng: number } | null = null;
-      if (!isAdmin) {
-        try {
-          const position = await readCurrentPosition();
-          userPos = { lat: position.coords.latitude, lng: position.coords.longitude };
-        } catch (err) {
-          setAddError({ message: describeLocationError(err), action: "retry" });
-          return;
-        }
-        const location = checkAddLocation(
-          { latitude: tempPlacement.lat, longitude: tempPlacement.lng },
-          userPos.lat,
-          userPos.lng
-        );
-        if (!location.ok) {
-          setAddError({ message: location.message, action: "move-pin", userPos });
-          return;
-        }
+      // Everyone, admins included, adds only benches they're standing at, with a photo of the bench.
+      let userPos: { lat: number; lng: number };
+      try {
+        const position = await readCurrentPosition();
+        userPos = { lat: position.coords.latitude, lng: position.coords.longitude };
+      } catch (err) {
+        setAddError({ message: describeLocationError(err), action: "retry" });
+        return;
+      }
+      const location = checkAddLocation(
+        { latitude: tempPlacement.lat, longitude: tempPlacement.lng },
+        userPos.lat,
+        userPos.lng
+      );
+      if (!location.ok) {
+        setAddError({ message: location.message, action: "move-pin", userPos });
+        return;
       }
 
       const photo = await readyBenchPhoto(benchPhoto.settle);
-      const photoRequired = !isAdmin || benchPhoto.state.status !== "empty";
-      if (!photo.ok && photoRequired) {
+      if (!photo.ok) {
         setAddError({ message: photo.message, action: "change-photo" });
         return;
       }
@@ -890,9 +887,9 @@ export default function ExplorePage() {
         remotenessScore: 0,
         popularityScore: 0,
         tags: ["user-submitted"],
-        photo: photo.ok ? photo.photo : undefined,
-        userLatitude: userPos?.lat,
-        userLongitude: userPos?.lng
+        photo: photo.photo,
+        userLatitude: userPos.lat,
+        userLongitude: userPos.lng
       });
       trackEvent({ name: "bench_created", benchId: created.id });
       if (currentBoundsRef.current) refresh(currentBoundsRef.current).catch(() => {});
@@ -913,14 +910,12 @@ export default function ExplorePage() {
   }, [
     tempPlacement,
     user,
-    isAdmin,
     addSubmitting,
     addName,
     addNeighborhood,
     addType,
     addDescription,
     benchPhoto.settle,
-    benchPhoto.state.status,
     refresh,
     handleCancelAdd,
     showToast
@@ -1731,11 +1726,9 @@ export default function ExplorePage() {
               }}
             >
               <form onSubmit={handleAddSubmit} style={{ display: "grid", gap: 12 }}>
-                {!isAdmin && (
-                  <p className="muted" style={{ margin: 0, fontSize: 12, lineHeight: 1.45 }}>
-                    you need to be at the bench (within {BENCHMARK_GEOFENCE_METERS}m of the pin) and take a photo of it.
-                  </p>
-                )}
+                <p className="muted" style={{ margin: 0, fontSize: 12, lineHeight: 1.45 }}>
+                  you need to be at the bench (within {BENCHMARK_GEOFENCE_METERS}m of the pin) and take a photo of it.
+                </p>
                 <BenchPhotoField
                   state={benchPhoto.state}
                   onPick={(file) => {
@@ -1743,7 +1736,7 @@ export default function ExplorePage() {
                     void benchPhoto.pick(file);
                   }}
                   onClear={benchPhoto.clear}
-                  camera={!isAdmin}
+                  camera
                 />
                 <label>
                   name

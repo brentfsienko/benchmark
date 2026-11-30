@@ -194,9 +194,9 @@ export function listBenchReviews(
 }
 
 export type NewBenchPayload = Partial<Bench> & {
-  /** JPEG/PNG data URL of the bench. Required unless you're an admin. */
+  /** JPEG/PNG data URL of the bench. Required. */
   photo?: string;
-  /** Where the person adding it is standing. Required unless you're an admin. */
+  /** Where the person adding it is standing (must be within 40m of the pin). Required. */
   userLatitude?: number;
   userLongitude?: number;
 };

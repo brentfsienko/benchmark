@@ -26,23 +26,21 @@ export async function POST(request: NextRequest) {
     if (!parsed.ok) return jsonError(parsed.error, "validation_error", 422);
     const submission = parsed.value;
 
-    // Non-admins must be standing at the bench and send a photo of it. Admins can add remotely.
+    // Everyone, admins included, must be standing at the bench and send a photo of it.
+    const location = checkAddLocation(
+      { latitude: submission.latitude, longitude: submission.longitude },
+      body?.userLatitude,
+      body?.userLongitude
+    );
+    if (!location.ok) {
+      return jsonError(location.message, location.code, location.code === "too_far" ? 403 : 422);
+    }
     const hasPhoto = body?.photo != null && body.photo !== "";
     const photo = hasPhoto ? parsePhotoDataUrl(body.photo) : null;
     if (hasPhoto && !photo) {
       return jsonError("the photo must be a jpeg, png, webp or gif under 750KB", "validation_error", 422);
     }
-    if (!actor.isAdmin) {
-      const location = checkAddLocation(
-        { latitude: submission.latitude, longitude: submission.longitude },
-        body?.userLatitude,
-        body?.userLongitude
-      );
-      if (!location.ok) {
-        return jsonError(location.message, location.code, location.code === "too_far" ? 403 : 422);
-      }
-      if (!photo) return jsonError("add a photo of the bench", "photo_required", 422);
-    }
+    if (!photo) return jsonError("add a photo of the bench", "photo_required", 422);
 
     const supabase = createSupabaseServer();
 
@@ -91,15 +89,13 @@ export async function POST(request: NextRequest) {
     const row = Array.isArray(rows) ? rows[0] : rows;
     if (!row) return jsonError("Unable to create bench", "internal_error", 500);
 
-    const photoUrls = photo ? [photo.dataUrl] : [];
-    if (photo) {
-      const { error: photoError } = await supabase.from("benches").update({ photo_urls: photoUrls }).eq("id", id);
-      if (photoError) {
-        // A user bench must come with its photo; don't leave it half-added.
-        console.error("bench photo save error:", photoError);
-        if (!actor.isAdmin) await supabase.rpc("delete_bench", { p_id: id });
-        return jsonError("Unable to save the bench photo", "internal_error", 500);
-      }
+    const photoUrls = [photo.dataUrl];
+    const { error: photoError } = await supabase.from("benches").update({ photo_urls: photoUrls }).eq("id", id);
+    if (photoError) {
+      // A bench must come with its photo; don't leave it half-added.
+      console.error("bench photo save error:", photoError);
+      await supabase.rpc("delete_bench", { p_id: id });
+      return jsonError("Unable to save the bench photo", "internal_error", 500);
     }
 
     const bench: Bench = {
