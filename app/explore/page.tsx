@@ -36,6 +36,7 @@ import { isOnboardingComplete } from "@/src/lib/onboarding";
 import { BENCH_FACET_TAG_LABELS, BENCH_TYPE_LABELS } from "@/src/lib/bench-type";
 import { useRouter } from "next/navigation";
 import { BenchPhotoField, readyBenchPhoto, useBenchPhoto } from "@/src/components/bench-photo-field";
+import { warmBenchDetector } from "@/src/lib/bench-detector";
 import { checkAddLocation } from "@/src/lib/bench-submission";
 import { describeLocationError, readCurrentPosition } from "@/src/lib/current-position";
 import { BENCHMARK_GEOFENCE_METERS } from "@/src/lib/geo";
@@ -229,6 +230,8 @@ export default function ExplorePage() {
   const [addError, setAddError] = useState<AddBenchError | null>(null);
   const [addSubmitting, setAddSubmitting] = useState(false);
   const benchPhoto = useBenchPhoto();
+  /** The photo is still being prepared or checked; the form can be filled in but not submitted. */
+  const photoChecking = benchPhoto.state.status === "preparing" || benchPhoto.state.status === "checking";
   const clearBenchPhoto = benchPhoto.clear;
   const [addName, setAddName] = useState("");
   const [addNeighborhood, setAddNeighborhood] = useState("volunteer park");
@@ -751,7 +754,9 @@ export default function ExplorePage() {
     setAddMode(true);
     setMoveMode(false);
     setTempPlacement(null);
-  }, []);
+    // Fetch and warm up the bench detector while the pin is placed, so the photo check is quick.
+    if (user) warmBenchDetector();
+  }, [user]);
 
   const handleMoveClick = useCallback(() => {
     if (!selectedBench) return;
@@ -792,6 +797,7 @@ export default function ExplorePage() {
     if (authLoading || !user) return;
     const pending = takePendingBench();
     if (!pending) return;
+    warmBenchDetector();
     setMoveMode(false);
     setAddMode(true);
     setTempPlacement(pending);
@@ -1828,10 +1834,10 @@ export default function ExplorePage() {
                 <button
                   type="submit"
                   className="button-primary"
-                  disabled={addSubmitting}
-                  style={{ width: "100%", marginTop: 4, opacity: addSubmitting ? 0.7 : 1 }}
+                  disabled={addSubmitting || photoChecking}
+                  style={{ width: "100%", marginTop: 4, opacity: addSubmitting || photoChecking ? 0.6 : 1 }}
                 >
-                  {addSubmitting ? "checking…" : "confirm bench"}
+                  {photoChecking ? "checking your photo…" : addSubmitting ? "adding…" : "confirm bench"}
                 </button>
               </form>
               {addStatus && <p style={{ margin: "12px 0 0", color: "var(--accent)", fontSize: 13 }}>{addStatus}</p>}
