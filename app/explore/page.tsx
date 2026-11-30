@@ -891,7 +891,6 @@ export default function ExplorePage() {
         popularityScore: 0,
         tags: ["user-submitted"],
         photo: photo.ok ? photo.photo : undefined,
-        photoCheckToken: photo.ok ? photo.token : null,
         userLatitude: userPos?.lat,
         userLongitude: userPos?.lng
       });
@@ -905,7 +904,7 @@ export default function ExplorePage() {
       if (code === "too_far") setAddError({ message, action: "move-pin" });
       else if (code === "photo_not_bench" || code === "photo_required") {
         setAddError({ message, action: "change-photo" });
-      } else if (code === "location_required" || code === "photo_check_unavailable") {
+      } else if (code === "location_required") {
         setAddError({ message, action: "retry" });
       } else setAddError({ message });
     } finally {

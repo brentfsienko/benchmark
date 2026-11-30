@@ -3,18 +3,10 @@ import { jsonData, jsonError } from "@/src/lib/api-response";
 import { createSupabaseServer, hasSupabase } from "@/src/lib/supabase";
 import { getRequestActor } from "@/src/lib/request-auth";
 import { checkAddLocation, parseBenchSubmission, USER_DAILY_BENCH_LIMIT } from "@/src/lib/bench-submission";
-import {
-  PhotoCheckUnavailableError,
-  checkBenchPhoto,
-  parsePhotoDataUrl,
-  verifyPhotoCheck
-} from "@/src/lib/bench-photo-check";
+import { parsePhotoDataUrl } from "@/src/lib/bench-photo";
 import type { Bench } from "@/src/lib/types";
 
 const DEFAULT_USER_ID = "user-1";
-
-// Room for the photo check when it wasn't already done ahead of time.
-export const maxDuration = 60;
 
 export async function POST(request: NextRequest) {
   if (!hasSupabase()) {
@@ -71,32 +63,6 @@ export async function POST(request: NextRequest) {
           "rate_limited",
           429
         );
-      }
-    }
-
-    if (photo) {
-      const ownerId = actor.profileId ?? actor.authUserId;
-      // Skip a second check when this exact photo already passed for this person.
-      if (!verifyPhotoCheck(body.photoCheckToken, photo.hash, ownerId)) {
-        let verdict;
-        try {
-          verdict = await checkBenchPhoto(photo);
-        } catch (err) {
-          if (!(err instanceof PhotoCheckUnavailableError)) throw err;
-          console.error("bench photo check unavailable:", err.message);
-          return jsonError(
-            "we couldn't check your photo just now, so the bench wasn't added. try again in a minute",
-            "photo_check_unavailable",
-            503
-          );
-        }
-        if (!verdict.isBench) {
-          return jsonError(
-            `that photo doesn't look like a bench (${verdict.reason}), so it wasn't added`,
-            "photo_not_bench",
-            422
-          );
-        }
       }
     }
 

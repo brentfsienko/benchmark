@@ -196,8 +196,6 @@ export function listBenchReviews(
 export type NewBenchPayload = Partial<Bench> & {
   /** JPEG/PNG data URL of the bench. Required unless you're an admin. */
   photo?: string;
-  /** Token from checkBenchPhoto for this same photo, so it isn't checked twice. */
-  photoCheckToken?: string | null;
   /** Where the person adding it is standing. Required unless you're an admin. */
   userLatitude?: number;
   userLongitude?: number;
@@ -207,20 +205,6 @@ export function createBench(payload: NewBenchPayload): Promise<Bench> {
   return request<Bench>("/benches", {
     method: "POST",
     body: JSON.stringify(payload)
-  });
-}
-
-export type BenchPhotoCheckResult = {
-  isBench: boolean;
-  reason: string;
-  token: string | null;
-};
-
-/** Ask the server whether a photo shows a bench. Adds nothing to the map. */
-export function checkBenchPhoto(photo: string): Promise<BenchPhotoCheckResult> {
-  return request<BenchPhotoCheckResult>("/benches/photo-check", {
-    method: "POST",
-    body: JSON.stringify({ photo })
   });
 }
 

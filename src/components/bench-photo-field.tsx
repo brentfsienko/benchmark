@@ -1,16 +1,16 @@
 "use client";
 
 import { ChangeEvent, useCallback, useRef, useState } from "react";
-import { checkBenchPhoto } from "@/src/lib/api";
+import { detectBenchInPhoto } from "@/src/lib/bench-detector";
 import { optimizePhotoForUpload } from "@/src/lib/optimize-photo";
 
 export type BenchPhotoState =
   | { status: "empty" }
   | { status: "preparing" }
   | { status: "checking"; photo: string }
-  | { status: "bench"; photo: string; reason: string; token: string | null }
+  | { status: "bench"; photo: string; reason: string }
   | { status: "not-bench"; photo: string; reason: string }
-  /** The check itself failed. Submitting still works: the server checks again. */
+  /** The photo couldn't be read or checked. The bench can't be added until a check passes. */
   | { status: "error"; photo: string | null; message: string };
 
 /**
@@ -39,15 +39,15 @@ export function useBenchPhoto() {
       }
       if (isLatest()) setState({ status: "checking", photo });
       try {
-        const result = await checkBenchPhoto(photo);
+        const result = await detectBenchInPhoto(photo);
         return result.isBench
-          ? { status: "bench", photo, reason: result.reason, token: result.token }
+          ? { status: "bench", photo, reason: result.reason }
           : { status: "not-bench", photo, reason: result.reason };
-      } catch (err) {
+      } catch {
         return {
           status: "error",
           photo,
-          message: err instanceof Error ? err.message : "couldn't check the photo"
+          message: "we couldn't check this photo. check your connection and try another photo"
         };
       }
     })();
@@ -83,17 +83,13 @@ function statusLine(state: BenchPhotoState): { text: string; detail?: string; to
     case "preparing":
       return { text: "getting your photo ready…", tone: "muted" };
     case "checking":
-      return { text: "checking that it's a bench…", detail: "keep filling in the rest while we look", tone: "muted" };
+      return { text: "checking that it's a bench…", detail: "keep filling in the rest while we look (the first check takes a few seconds)", tone: "muted" };
     case "bench":
       return { text: "✓ looks like a bench", detail: state.reason, tone: "good" };
     case "not-bench":
-      return { text: "that doesn't look like a bench", detail: `${state.reason}. try another photo`, tone: "bad" };
+      return { text: "that doesn't look like a bench", detail: `${state.reason}. try a photo with the whole bench in view`, tone: "bad" };
     case "error":
-      return {
-        text: state.photo ? "we couldn't check this photo yet" : state.message,
-        detail: state.photo ? "you can still submit and we'll check it then" : "try another photo",
-        tone: state.photo ? "muted" : "bad"
-      };
+      return { text: state.message, tone: "bad" };
     default:
       return null;
   }
@@ -224,17 +220,15 @@ export function BenchPhotoField({
  */
 export async function readyBenchPhoto(
   settle: () => Promise<BenchPhotoState>
-): Promise<{ ok: true; photo: string; token: string | null } | { ok: false; message: string }> {
+): Promise<{ ok: true; photo: string } | { ok: false; message: string }> {
   const final = await settle();
   switch (final.status) {
     case "bench":
-      return { ok: true, photo: final.photo, token: final.token };
+      return { ok: true, photo: final.photo };
     case "not-bench":
-      return { ok: false, message: "that photo doesn't look like a bench. try another one" };
+      return { ok: false, message: `${final.reason}. take a photo with the whole bench in view` };
     case "error":
-      return final.photo
-        ? { ok: true, photo: final.photo, token: null }
-        : { ok: false, message: final.message };
+      return { ok: false, message: final.message };
     default:
       return { ok: false, message: "add a photo of the bench first" };
   }
